@@ -494,6 +494,62 @@ export class Renderer {
       for (let i = 0; i < 4; i++) c.fillRect(0, Math.random() * g.H, g.W, 2 + Math.random() * 12);
     }
     if (playing || g.phase === 'paused') this.drawHud(g);
+    if (playing && g.touchMode) this.drawStick(g);
+  }
+
+  /** Floating virtual stick: thin mono lines, semi-transparent, no glow. */
+  private drawStick(g: Game): void {
+    const c = this.ctx;
+    const s = g.stick;
+    const R = s.R;
+    c.lineWidth = 1;
+    if (!s.active) {
+      // resting hint where the left thumb usually lands
+      const x = g.safe.l + 28 + R;
+      const y = g.H - g.safe.b - 28 - R - (g.H > g.W ? 0 : 40);
+      c.globalAlpha = 0.16;
+      c.strokeStyle = ORANGE;
+      c.setLineDash([3, 5]);
+      c.beginPath();
+      c.arc(x, y, R, 0, TAU);
+      c.stroke();
+      c.setLineDash([]);
+      c.globalAlpha = 0.3;
+      this.label('MOVE', x, y + 3, 'center', ORANGE, 8);
+      c.globalAlpha = 1;
+      return;
+    }
+    const dx = s.x - s.ox;
+    const dy = s.y - s.oy;
+    const d = Math.hypot(dx, dy);
+    const k = d > R ? R / d : 1;
+    const kx = s.ox + dx * k;
+    const ky = s.oy + dy * k;
+    c.globalAlpha = 0.45;
+    c.strokeStyle = ORANGE;
+    c.beginPath();
+    c.arc(s.ox, s.oy, R, 0, TAU);
+    c.stroke();
+    // dead zone + cardinal ticks
+    c.globalAlpha = 0.25;
+    c.beginPath();
+    c.arc(s.ox, s.oy, R * 0.12, 0, TAU);
+    for (let i = 0; i < 4; i++) {
+      const a = (i * Math.PI) / 2;
+      c.moveTo(s.ox + Math.cos(a) * (R - 6), s.oy + Math.sin(a) * (R - 6));
+      c.lineTo(s.ox + Math.cos(a) * (R + 4), s.oy + Math.sin(a) * (R + 4));
+    }
+    c.stroke();
+    c.globalAlpha = 0.6;
+    c.strokeStyle = WHITE;
+    c.beginPath();
+    c.moveTo(s.ox, s.oy);
+    c.lineTo(kx, ky);
+    c.stroke();
+    c.beginPath();
+    c.arc(kx, ky, R * 0.38, 0, TAU);
+    c.stroke();
+    c.globalAlpha = 1;
   }
 
   // ================================================================ fx
@@ -1488,13 +1544,16 @@ export class Renderer {
     const W = g.W;
     const H = g.H;
     const small = W < 640;
-    const pad = small ? 10 : 16;
+    const touch = g.touchMode;
+    const sf = touch ? g.safe : { t: 0, r: 0, b: 0, l: 0 };
+    const pad = (small ? 10 : 16) + sf.t;
     const fl = g.fx0;
     const fr = g.fx0 + FIELD_W * g.scale;
     const wide = fl > 200;
     // HUD anchors: inside the side panels when wide, else over the field
-    const L = wide ? fl - 190 : pad;
-    const R = wide ? fr + 190 : W - pad;
+    const L = Math.max(wide ? fl - 190 : pad - sf.t, sf.l + 6);
+    // touch: keep the top-right corner free for the pause button
+    const R = touch ? Math.min(wide ? fr + 190 : W - pad + sf.t, W - sf.r - 62) : wide ? fr + 190 : W - pad;
     c.textBaseline = 'alphabetic';
 
     if (g.score !== this.scoreVal) {
@@ -1639,7 +1698,7 @@ export class Renderer {
     const segs = 20;
     const gap = 2;
     const sw = (barW - gap * (segs - 1)) / segs;
-    const by = H - pad - 20;
+    const by = H - pad + sf.t - sf.b - 20;
     const lit = Math.ceil((this.dispHp / st.maxHp) * segs);
     const flick = low && Math.sin(g.time * 20) > 0.5;
     const critical = g.hp > 0 && g.hp < st.maxHp * 0.25;
@@ -1695,8 +1754,8 @@ export class Renderer {
     if (g.stats.permOverclock) this.label('OVERCLOCK // PERMANENT', L + 8, yb, 'left', CORE, 9);
 
     // ability buttons (also touch targets)
-    if (st.pulse) this.abilityBtn(g.btnPulse.x, g.btnPulse.y, g.btnPulse.r, 'EMP', g.empCharge / g.empCost, small ? '' : 'E / RMB', g.time);
-    if (st.dash) this.abilityBtn(g.btnDash.x, g.btnDash.y, g.btnDash.r, 'DASH', 1 - g.dashCdT / st.dashCd, small ? '' : 'SHIFT', g.time);
+    if (st.pulse) this.abilityBtn(g.btnPulse.x, g.btnPulse.y, g.btnPulse.r, 'EMP', g.empCharge / g.empCost, small || touch ? '' : 'E / RMB', g.time);
+    if (st.dash) this.abilityBtn(g.btnDash.x, g.btnDash.y, g.btnDash.r, 'DASH', 1 - g.dashCdT / st.dashCd, small || touch ? '' : 'SHIFT', g.time);
 
     // wide-screen side panels: terminal log + build
     if (wide) {

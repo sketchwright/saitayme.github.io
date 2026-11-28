@@ -368,6 +368,14 @@ export class Game implements BossHost {
   touchUsed = false;
   btnPulse = { x: 0, y: 0, r: 30 };
   btnDash = { x: 0, y: 0, r: 26 };
+  /** Touch layout: floating stick, automatic fire, large ability buttons, small assists. */
+  touchMode = false;
+  /** Safe-area insets in CSS px (touch layout only). */
+  safe = { t: 0, r: 0, b: 0, l: 0 };
+  /** Floating virtual stick (screen px). */
+  readonly stick = { active: false, id: -1, ox: 0, oy: 0, x: 0, y: 0, R: 56 };
+  /** Screen px kept clear at the bottom for touch controls (portrait). */
+  bottomReserve = 0;
 
   private readonly ev: GameEvents;
 
@@ -385,9 +393,50 @@ export class Game implements BossHost {
     this.FH = H / this.scale;
     this.fx0 = (W - FIELD_W * this.scale) / 2;
     this.py = clamp(this.py, this.FH * (1 - PLAYER_ZONE), this.FH - 40);
-    const r = 30;
-    this.btnPulse = { x: W - 24 - r, y: H - 30 - r, r };
-    this.btnDash = { x: W - 24 - r, y: H - 30 - r * 2 - 26 - 26, r: 26 };
+    this.layoutButtons();
+  }
+
+  /** Ability button positions; the touch layout uses larger, thumb-reachable buttons. */
+  layoutButtons(): void {
+    const { W, H } = this;
+    if (this.touchMode) {
+      const sf = this.safe;
+      const portrait = H > W;
+      const r = 34;
+      const bx = W - sf.r - 22 - r;
+      const by = H - sf.b - 22 - r;
+      this.btnPulse = { x: bx, y: by, r };
+      // dash sits up-left of the EMP button, still inside the right thumb's arc
+      this.btnDash = { x: bx - r - 30, y: by - r - 18, r: 30 };
+      this.bottomReserve = portrait ? r * 2 + 30 + sf.b : 0;
+      this.stick.R = Math.max(44, Math.min(64, Math.min(W, H) * 0.14));
+    } else {
+      const r = 30;
+      this.btnPulse = { x: W - 24 - r, y: H - 30 - r, r };
+      this.btnDash = { x: W - 24 - r, y: H - 30 - r * 2 - 26 - 26, r: 26 };
+      this.bottomReserve = 0;
+    }
+    this.py = clamp(this.py, this.FH * (1 - PLAYER_ZONE), this.maxPY());
+  }
+
+  /** Lowest field y the ship may reach (keeps it above the portrait touch controls). */
+  private maxPY(): number {
+    return this.FH - 40 - this.bottomReserve / this.scale;
+  }
+
+  setTouchMode(on: boolean, safe?: { t: number; r: number; b: number; l: number }): void {
+    if (safe) this.safe = safe;
+    if (on !== this.touchMode) {
+      this.touchMode = on;
+      this.stick.active = false;
+      this.stick.id = -1;
+    }
+    this.layoutButtons();
+  }
+
+  /** Touch assist: a slightly smaller hitbox for thumb play. */
+  get hitK(): number {
+    return this.touchMode ? 0.85 : 1;
   }
 
   private toField(sx: number, sy: number): [number, number] {
@@ -415,6 +464,19 @@ export class Game implements BossHost {
       return false;
     }
     if (mouse && button !== 0) return false;
+    if (!mouse && this.touchMode) {
+      // floating stick: any free touch in the left ~half of the screen
+      const st = this.stick;
+      if (st.active || sx > this.W * 0.55) return false;
+      const R = st.R;
+      st.active = true;
+      st.id = id;
+      st.ox = clamp(sx, this.safe.l + R * 0.7, this.W * 0.55);
+      st.oy = clamp(sy, this.safe.t + R * 0.7, this.H - this.safe.b - R * 0.7);
+      st.x = sx;
+      st.y = sy;
+      return true;
+    }
     this.fireHeld = true;
     if (mouse) {
       this.pointerFollow = true;
@@ -433,6 +495,21 @@ export class Game implements BossHost {
   }
 
   pointerMove(sx: number, sy: number, id: number, mouse: boolean): void {
+    if (!mouse && this.touchMode) {
+      const st = this.stick;
+      if (!st.active || id !== st.id) return;
+      st.x = sx;
+      st.y = sy;
+      // the base trails the thumb once it is pushed past the rim
+      const dx = sx - st.ox;
+      const dy = sy - st.oy;
+      const d = Math.hypot(dx, dy);
+      if (d > st.R) {
+        st.ox = sx - (dx / d) * st.R;
+        st.oy = sy - (dy / d) * st.R;
+      }
+      return;
+    }
     this.pointerMouse = mouse;
     this.pointerInside = true;
     if (mouse) {
@@ -447,6 +524,11 @@ export class Game implements BossHost {
   }
 
   pointerUp(id: number, mouse: boolean): void {
+    if (!mouse && id === this.stick.id) {
+      this.stick.active = false;
+      this.stick.id = -1;
+      return;
+    }
     if (mouse) this.fireHeld = false;
     else if (id === this.touchId) {
       this.touchId = -1;
@@ -536,6 +618,8 @@ export class Game implements BossHost {
     this.keys.l = this.keys.r = this.keys.u = this.keys.d = this.keys.fire = false;
     this.fireHeld = false;
     this.touchId = -1;
+    this.stick.active = false;
+    this.stick.id = -1;
   }
 
   // ================================================================ phases
@@ -2771,6 +2855,11 @@ export class Game implements BossHost {
     if (this.phase !== 'playing' || this.dying >= 0 || !this.stats.dash || this.dashCdT > 0) return;
     let dx = (this.keys.r ? 1 : 0) - (this.keys.l ? 1 : 0);
     let dy = (this.keys.d ? 1 : 0) - (this.keys.u ? 1 : 0);
+    const sk = this.stick;
+    if (!dx && !dy && sk.active && Math.hypot(sk.x - sk.ox, sk.y - sk.oy) > sk.R * 0.2) {
+      dx = sk.x - sk.ox;
+      dy = sk.y - sk.oy;
+    }
     if (!dx && !dy) {
       const sp = Math.hypot(this.pvx, this.pvy);
       if (sp > 40) {
@@ -2981,12 +3070,23 @@ export class Game implements BossHost {
     const over = this.buffOver > 0 || st.permOverclock;
     const speed = st.moveSpeed * (over ? 1.12 : 1) * (this.slowed ? 0.55 : 1);
     const minY = this.FH * (1 - PLAYER_ZONE);
-    const maxY = this.FH - 40;
+    const maxY = this.maxPY();
     let tvx = 0;
     let tvy = 0;
     const kx = (this.keys.r ? 1 : 0) - (this.keys.l ? 1 : 0);
     const ky = (this.keys.d ? 1 : 0) - (this.keys.u ? 1 : 0);
-    if (this.touchId >= 0) {
+    const sk = this.stick;
+    if (sk.active) {
+      // analog: dead zone, then linear up to the normal max speed
+      const dx = (sk.x - sk.ox) / sk.R;
+      const dy = (sk.y - sk.oy) / sk.R;
+      const m = Math.hypot(dx, dy);
+      if (m > 0.12) {
+        const a = Math.min(1, (m - 0.12) / 0.78);
+        tvx = (dx / m) * a * speed;
+        tvy = (dy / m) * a * speed * 0.8;
+      }
+    } else if (this.touchId >= 0) {
       const [sx, sy] = [this.pointerX, this.pointerY];
       const tx = this.touchPX + ((sx - this.touchSX) / this.scale) * 1.2;
       const ty = this.touchPY + ((sy - this.touchSY) / this.scale) * 1.2;
@@ -3066,7 +3166,7 @@ export class Game implements BossHost {
     this.muzzle = Math.max(0, this.muzzle - dt);
     this.droneA += dt * 2.1;
     const combat = this.waveActive && this.clearT < 0 && this.units.length > 0;
-    const firing = combat && (this.autoFire || this.fireHeld || this.keys.fire);
+    const firing = combat && (this.autoFire || this.touchMode || this.fireHeld || this.keys.fire);
     const over = this.buffOver > 0 || st.permOverclock;
     const rate = st.fireRate * (this.buffRapid > 0 ? 1.8 : 1) * (this.buffOver > 0 ? 1.35 : 1);
     if (this.fireT > 0) this.fireT -= dt;
@@ -3354,7 +3454,7 @@ export class Game implements BossHost {
       }
       const ddx = b.x - this.px;
       const ddy = b.y - this.py;
-      const rr = b.r + 5;
+      const rr = (b.r + 5) * this.hitK;
       if (ddx * ddx + ddy * ddy < rr * rr && this.dying < 0) {
         if (this.inv > 0 || this.dashT > 0) continue;
         b.active = false;
@@ -3389,7 +3489,7 @@ export class Game implements BossHost {
     for (const u of this.units) {
       if (u.state === U_LATCH || u.stunT > 0 || !this.tangible(u)) continue;
       const e = u.e;
-      const rr = u.r * (u.state === U_BOSS ? 0.8 : 0.85) + 10;
+      const rr = (u.r * (u.state === U_BOSS ? 0.8 : 0.85) + 10) * this.hitK;
       const ddx = e.x - this.px;
       const ddy = e.y - this.py;
       if (ddx * ddx + ddy * ddy < rr * rr) {
@@ -3401,7 +3501,7 @@ export class Game implements BossHost {
   }
 
   private updatePickups(dt: number): void {
-    const mag = this.stats.magnet;
+    const mag = this.stats.magnet * (this.touchMode ? 1.3 : 1);
     const pull = this.clearT >= 0;
     for (const p of this.pickups) {
       if (!p.active) continue;

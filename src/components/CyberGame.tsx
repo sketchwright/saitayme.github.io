@@ -184,6 +184,30 @@ const Stat = ({ label, value, accent }: { label: string; value: string; accent?:
 
 const fade = { initial: { opacity: 0 }, animate: { opacity: 1 }, exit: { opacity: 0 } };
 
+/** Touch / coarse-pointer device (phones, tablets). Desktop keeps the mouse + keyboard layout. */
+const detectTouch = (): boolean => {
+  try {
+    if (window.matchMedia('(pointer: coarse)').matches) return true;
+    return navigator.maxTouchPoints > 0 && window.matchMedia('(hover: none)').matches;
+  } catch {
+    return false;
+  }
+};
+
+const TOUCH_VIEWPORT = 'width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover';
+
+/** Overlay padding on touch: safe-area insets plus room for the corner buttons. */
+const SAFE_OVERLAY: CSSProperties = {
+  paddingTop: 'calc(env(safe-area-inset-top) + 52px)',
+  paddingRight: 'env(safe-area-inset-right)',
+  paddingBottom: 'env(safe-area-inset-bottom)',
+  paddingLeft: 'env(safe-area-inset-left)',
+  touchAction: 'pan-y',
+  overscrollBehavior: 'contain',
+};
+
+const touchBtn = 'h-11 w-11 flex items-center justify-center text-neutral-300 active:text-white focus:outline-none';
+
 const CyberGame = ({ isVisible, onClose }: CyberGameProps) => {
   const wrapRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -201,6 +225,10 @@ const CyberGame = ({ isVisible, onClose }: CyberGameProps) => {
   const [hard, setHard] = useState<boolean>(loadHard);
   const hardRef = useRef(hard);
   const seedRef = useRef('');
+  const [touch, setTouch] = useState<boolean>(detectTouch);
+  const touchRef = useRef(touch);
+  const [portrait, setPortrait] = useState(false);
+  const syncTouchRef = useRef<(on: boolean) => void>(() => {});
 
   useEffect(() => {
     onCloseRef.current = onClose;
@@ -270,6 +298,24 @@ const CyberGame = ({ isVisible, onClose }: CyberGameProps) => {
     setBest(game.best);
     if (import.meta.env.DEV) Object.assign(window, { __cyberGame: game, __cyberRenderer: renderer, __cyberSectors: SECTORS });
 
+    // ---- safe-area insets, read from a probe element (touch layout only)
+    const probe = document.createElement('div');
+    probe.style.cssText =
+      'position:fixed;left:0;top:0;width:0;height:0;visibility:hidden;pointer-events:none;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)';
+    document.body.appendChild(probe);
+    const readSafe = () => {
+      const cs = getComputedStyle(probe);
+      return { t: parseFloat(cs.paddingTop) || 0, r: parseFloat(cs.paddingRight) || 0, b: parseFloat(cs.paddingBottom) || 0, l: parseFloat(cs.paddingLeft) || 0 };
+    };
+    const syncTouch = (on: boolean) => {
+      touchRef.current = on;
+      game.setTouchMode(on, on ? readSafe() : { t: 0, r: 0, b: 0, l: 0 });
+    };
+    syncTouchRef.current = (on: boolean) => {
+      syncTouch(on);
+      setTouch(on);
+    };
+
     // ---- sizing (CSS px, backing store scaled by DPR and capped)
     let curW = 0;
     let curH = 0;
@@ -280,6 +326,7 @@ const CyberGame = ({ isVisible, onClose }: CyberGameProps) => {
       let dpr = Math.min(window.devicePixelRatio || 1, 2);
       if (w * h * dpr * dpr > MAX_BACKING_PIXELS) dpr = Math.sqrt(MAX_BACKING_PIXELS / (w * h));
       if (w === curW && h === curH && Math.abs(dpr - curDpr) < 0.01) return;
+      const flipped = curW > 0 && touchRef.current && w > h !== curW > curH;
       curW = w;
       curH = h;
       curDpr = dpr;
@@ -287,7 +334,16 @@ const CyberGame = ({ isVisible, onClose }: CyberGameProps) => {
       canvas.height = Math.round(h * dpr);
       game.resize(w, h);
       renderer.resize(w, h, dpr);
+      if (touchRef.current) {
+        syncTouch(true);
+        setPortrait(h > w);
+        if (flipped) {
+          game.pause();
+          game.clearInput();
+        }
+      }
     };
+    syncTouch(touchRef.current);
     resize();
     const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(resize) : null;
     ro?.observe(wrap);
@@ -323,6 +379,10 @@ const CyberGame = ({ isVisible, onClose }: CyberGameProps) => {
       game.pause();
       game.clearInput();
     };
+    const onOrientation = () => {
+      game.pause();
+      game.clearInput();
+    };
 
     // ---- pointer input
     const toLocal = (e: PointerEvent): [number, number] => {
@@ -334,6 +394,7 @@ const CyberGame = ({ isVisible, onClose }: CyberGameProps) => {
     const onDown = (e: PointerEvent) => {
       sfx.unlock();
       if (e.pointerType !== 'mouse') e.preventDefault();
+      if (e.pointerType === 'touch' && !touchRef.current) syncTouchRef.current(true);
       const [x, y] = toLocal(e);
       if (game.pointerDown(x, y, e.button, e.pointerId, e.pointerType === 'mouse')) {
         try {
@@ -350,6 +411,10 @@ const CyberGame = ({ isVisible, onClose }: CyberGameProps) => {
     const onUp = (e: PointerEvent) => game.pointerUp(e.pointerId, e.pointerType === 'mouse');
     const onLeave = (e: PointerEvent) => game.pointerLeave(e.pointerType === 'mouse');
     const onContext = (e: Event) => e.preventDefault();
+    // the game surface swallows touch gestures (no scroll, zoom or callout)
+    const onSurfaceTouch = (e: TouchEvent) => {
+      if (e.cancelable) e.preventDefault();
+    };
 
     // ---- keyboard
     const onKey = (e: KeyboardEvent) => {
@@ -420,6 +485,11 @@ const CyberGame = ({ isVisible, onClose }: CyberGameProps) => {
     canvas.addEventListener('pointercancel', onUp);
     canvas.addEventListener('pointerleave', onLeave);
     canvas.addEventListener('contextmenu', onContext);
+    canvas.addEventListener('touchstart', onSurfaceTouch, { passive: false });
+    canvas.addEventListener('touchmove', onSurfaceTouch, { passive: false });
+    canvas.addEventListener('touchend', onSurfaceTouch, { passive: false });
+    window.addEventListener('orientationchange', onOrientation);
+    screen.orientation?.addEventListener?.('change', onOrientation);
     window.addEventListener('keydown', onKey);
     window.addEventListener('keyup', onKeyUp);
     window.addEventListener('blur', onBlur);
@@ -439,6 +509,13 @@ const CyberGame = ({ isVisible, onClose }: CyberGameProps) => {
       canvas.removeEventListener('pointercancel', onUp);
       canvas.removeEventListener('pointerleave', onLeave);
       canvas.removeEventListener('contextmenu', onContext);
+      canvas.removeEventListener('touchstart', onSurfaceTouch);
+      canvas.removeEventListener('touchmove', onSurfaceTouch);
+      canvas.removeEventListener('touchend', onSurfaceTouch);
+      window.removeEventListener('orientationchange', onOrientation);
+      screen.orientation?.removeEventListener?.('change', onOrientation);
+      probe.remove();
+      syncTouchRef.current = () => {};
       window.removeEventListener('keydown', onKey);
       window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('blur', onBlur);
@@ -451,10 +528,66 @@ const CyberGame = ({ isVisible, onClose }: CyberGameProps) => {
     };
   }, [isVisible, toggleMute, toggleAuto, startRun]);
 
+  // Touch devices: lock the page while the game is open (no scroll, zoom, pull-to-refresh,
+  // selection or callout) and restore everything on close.
+  useEffect(() => {
+    if (!isVisible || !touch) return;
+    const meta = document.querySelector('meta[name="viewport"]');
+    const prevMeta = meta?.getAttribute('content') ?? null;
+    meta?.setAttribute('content', TOUCH_VIEWPORT);
+    const html = document.documentElement;
+    const body = document.body;
+    const prev = [html.style.overscrollBehavior, body.style.overscrollBehavior, body.style.userSelect, body.style.getPropertyValue('-webkit-touch-callout')];
+    html.style.overscrollBehavior = 'none';
+    body.style.overscrollBehavior = 'none';
+    body.style.userSelect = 'none';
+    body.style.setProperty('-webkit-touch-callout', 'none');
+    const inScroller = (t: EventTarget | null) => t instanceof Element && !!t.closest('[data-cg-scroll]');
+    const onMove = (e: TouchEvent) => {
+      if (e.cancelable && (e.touches.length > 1 || !inScroller(e.target))) e.preventDefault();
+    };
+    const onStart = (e: TouchEvent) => {
+      if (e.cancelable && e.touches.length > 1) e.preventDefault();
+    };
+    const onGesture = (e: Event) => e.preventDefault();
+    const opts: AddEventListenerOptions = { passive: false };
+    document.addEventListener('touchmove', onMove, opts);
+    document.addEventListener('touchstart', onStart, opts);
+    document.addEventListener('gesturestart', onGesture, opts);
+    document.addEventListener('gesturechange', onGesture, opts);
+    return () => {
+      document.removeEventListener('touchmove', onMove);
+      document.removeEventListener('touchstart', onStart);
+      document.removeEventListener('gesturestart', onGesture);
+      document.removeEventListener('gesturechange', onGesture);
+      if (meta && prevMeta !== null) meta.setAttribute('content', prevMeta);
+      html.style.overscrollBehavior = prev[0];
+      body.style.overscrollBehavior = prev[1];
+      body.style.userSelect = prev[2];
+      if (prev[3]) body.style.setProperty('-webkit-touch-callout', prev[3]);
+      else body.style.removeProperty('-webkit-touch-callout');
+    };
+  }, [isVisible, touch]);
+
+  // Hybrid devices: a real mouse brings back the desktop layout unless the primary pointer is coarse.
+  useEffect(() => {
+    if (!isVisible || !touch) return;
+    const onMouse = (e: PointerEvent) => {
+      if (e.pointerType !== 'mouse' || (e.movementX === 0 && e.movementY === 0)) return;
+      if (detectTouch()) return;
+      syncTouchRef.current(false);
+    };
+    window.addEventListener('pointermove', onMouse);
+    return () => window.removeEventListener('pointermove', onMouse);
+  }, [isVisible, touch]);
+
   const g = gameRef.current;
   const run = g?.run ?? null;
   const inRun = phase === 'playing' || phase === 'paused';
   const showHeaderRun = phase !== 'menu' && phase !== 'summary';
+  const tt = touch ? ' min-h-[44px]' : '';
+  const ov = (bg: CSSProperties): CSSProperties => (touch ? { ...bg, ...SAFE_OVERLAY } : bg);
+  const scrollAttr = touch ? { 'data-cg-scroll': '' } : {};
 
   // ------------------------------------------------------------ overlays
   const renderRoutes = () => {
@@ -463,7 +596,7 @@ const CyberGame = ({ isVisible, onClose }: CyberGameProps) => {
     const hpPct = Math.round((g.hp / g.stats.maxHp) * 100);
     const bossStep = run.waveInSector >= sec.waves.length;
     return (
-      <motion.div key="routes" {...fade} transition={{ duration: 0.25 }} className="absolute inset-0 overflow-y-auto flex" style={{ background: 'rgba(5,5,6,0.86)' }}>
+      <motion.div key="routes" {...fade} transition={{ duration: 0.25 }} className="absolute inset-0 overflow-y-auto flex" style={ov({ background: 'rgba(5,5,6,0.86)' })} {...scrollAttr}>
         <div className="m-auto w-full max-w-5xl px-3 sm:px-6 py-5 flex flex-col lg:flex-row gap-5 lg:gap-8">
           <div className="flex-1 min-w-0">
             <SectorProgress sector={run.sector} wave={run.waveInSector} boss={false} />
@@ -492,14 +625,14 @@ const CyberGame = ({ isVisible, onClose }: CyberGameProps) => {
                     key={t}
                     type="button"
                     onClick={() => g.chooseRoute(i)}
-                    className="text-left p-4 sm:p-5 transition-transform duration-150 hover:-translate-y-1 focus:outline-none focus-visible:ring-1 focus-visible:ring-white"
+                    className={`text-left p-4 sm:p-5 transition-transform duration-150 ${touch ? 'active:translate-y-0.5' : 'hover:-translate-y-1'} focus:outline-none focus-visible:ring-1 focus-visible:ring-white`}
                     style={{ ...fontUi, border: `1.5px solid ${danger ? 'rgba(255,90,42,0.8)' : 'rgba(240,126,65,0.6)'}`, background: 'rgba(10,9,9,0.94)' }}
                   >
                     <div className="flex items-start justify-between">
                       <span className="p-2" style={{ border: '1px solid rgba(240,126,65,0.35)' }}>
                         <NodeGlyph type={t} color={danger ? CORE : ORANGE} />
                       </span>
-                      <span className="text-[10px] tracking-[0.25em] text-neutral-500">KEY {i + 1}</span>
+                      <span className="text-[10px] tracking-[0.25em] text-neutral-500">{touch ? `ROUTE ${i + 1}` : `KEY ${i + 1}`}</span>
                     </div>
                     <div className="mt-3 text-sm sm:text-base tracking-[0.12em]" style={{ ...fontH, color: WHITE }}>
                       {name}
@@ -545,7 +678,7 @@ const CyberGame = ({ isVisible, onClose }: CyberGameProps) => {
     const src = run.offerSource;
     const title = src === 'boss' ? 'CORE FRAGMENT RECOVERED' : src === 'cache' ? 'DATA CACHE DECRYPTED' : src === 'elite' ? 'HARDENED PAYLOAD' : src === 'anomaly' ? 'ANOMALOUS MODULE' : 'WAVE PURGED';
     return (
-      <motion.div key="pick" {...fade} transition={{ duration: 0.2 }} className="absolute inset-0 overflow-y-auto flex" style={{ background: 'rgba(5,5,6,0.84)' }}>
+      <motion.div key="pick" {...fade} transition={{ duration: 0.2 }} className="absolute inset-0 overflow-y-auto flex" style={ov({ background: 'rgba(5,5,6,0.84)' })} {...scrollAttr}>
         <div className="m-auto w-full max-w-4xl px-3 sm:px-6 py-5 text-center">
           <div className="text-[10px] sm:text-xs tracking-[0.35em]" style={{ ...fontUi, color: ORANGE }}>
             // {title}
@@ -565,7 +698,7 @@ const CyberGame = ({ isVisible, onClose }: CyberGameProps) => {
                   key={def.id}
                   type="button"
                   onClick={() => g.chooseUpgrade(i)}
-                  className="relative text-left p-4 sm:p-5 transition-transform duration-150 hover:-translate-y-1 focus:outline-none focus-visible:ring-1 focus-visible:ring-white"
+                  className={`relative text-left p-4 sm:p-5 transition-transform duration-150 ${touch ? 'active:translate-y-0.5' : 'hover:-translate-y-1'} focus:outline-none focus-visible:ring-1 focus-visible:ring-white`}
                   style={{ ...rarityFrame(def.rarity), ...fontUi }}
                 >
                   <div className="flex items-start justify-between">
@@ -600,11 +733,11 @@ const CyberGame = ({ isVisible, onClose }: CyberGameProps) => {
             })}
           </div>
           <div className="mt-5 flex flex-col items-center gap-2">
-            <button type="button" onClick={() => g.chooseUpgrade(-1)} className={btnGhost} style={fontH}>
+            <button type="button" onClick={() => g.chooseUpgrade(-1)} className={btnGhost + tt} style={fontH}>
               SKIP // +400
             </button>
             <div className="text-[10px] tracking-[0.25em] text-neutral-500" style={fontUi}>
-              KEYS 1-3 TO INSTALL // S TO SKIP
+              {touch ? 'TAP A MODULE TO INSTALL' : 'KEYS 1-3 TO INSTALL // S TO SKIP'}
             </div>
           </div>
         </div>
@@ -616,7 +749,7 @@ const CyberGame = ({ isVisible, onClose }: CyberGameProps) => {
     const a = run?.anomaly;
     if (!g || !a) return null;
     return (
-      <motion.div key="anomaly" {...fade} transition={{ duration: 0.2 }} className="absolute inset-0 overflow-y-auto flex" style={{ background: 'rgba(8,5,5,0.86)' }}>
+      <motion.div key="anomaly" {...fade} transition={{ duration: 0.2 }} className="absolute inset-0 overflow-y-auto flex" style={ov({ background: 'rgba(8,5,5,0.86)' })} {...scrollAttr}>
         <div className="m-auto w-full max-w-lg px-4 py-6 text-center">
           <div className="text-[10px] tracking-[0.35em]" style={{ ...fontUi, color: CORE }}>
             // ANOMALY DETECTED
@@ -628,10 +761,17 @@ const CyberGame = ({ isVisible, onClose }: CyberGameProps) => {
             {a.text}
           </p>
           <div className="mt-6 flex flex-col gap-3 items-stretch">
-            <button type="button" onClick={() => g.resolveAnomaly(true)} className={`${btnPrimary} text-black hover:text-white`} style={{ ...fontUi, background: ORANGE, borderColor: ORANGE }} onMouseEnter={(e) => (e.currentTarget.style.background = 'transparent')} onMouseLeave={(e) => (e.currentTarget.style.background = ORANGE)}>
+            <button
+              type="button"
+              onClick={() => g.resolveAnomaly(true)}
+              className={touch ? `${btnPrimary}${tt} text-black` : `${btnPrimary} text-black hover:text-white`}
+              style={{ ...fontUi, background: ORANGE, borderColor: ORANGE }}
+              onMouseEnter={touch ? undefined : (e) => (e.currentTarget.style.background = 'transparent')}
+              onMouseLeave={touch ? undefined : (e) => (e.currentTarget.style.background = ORANGE)}
+            >
               1 // {a.accept}
             </button>
-            <button type="button" onClick={() => g.resolveAnomaly(false)} className={btnGhost} style={fontUi}>
+            <button type="button" onClick={() => g.resolveAnomaly(false)} className={btnGhost + tt} style={fontUi}>
               2 // {a.decline}
             </button>
           </div>
@@ -649,7 +789,8 @@ const CyberGame = ({ isVisible, onClose }: CyberGameProps) => {
         {...fade}
         transition={{ duration: 0.3 }}
         className="absolute inset-0 overflow-y-auto flex"
-        style={{ background: s.victory ? 'radial-gradient(ellipse at center, rgba(30,14,6,0.75) 0%, rgba(5,5,6,0.95) 70%)' : 'radial-gradient(ellipse at center, rgba(24,6,4,0.75) 0%, rgba(5,5,6,0.95) 70%)' }}
+        style={ov({ background: s.victory ? 'radial-gradient(ellipse at center, rgba(30,14,6,0.75) 0%, rgba(5,5,6,0.95) 70%)' : 'radial-gradient(ellipse at center, rgba(24,6,4,0.75) 0%, rgba(5,5,6,0.95) 70%)' })}
+        {...scrollAttr}
       >
         <div className="m-auto w-full max-w-xl px-4 py-6 text-center">
           <div className="text-[10px] sm:text-xs tracking-[0.35em]" style={{ ...fontUi, color: s.victory ? ORANGE : CORE }}>
@@ -702,19 +843,21 @@ const CyberGame = ({ isVisible, onClose }: CyberGameProps) => {
             </div>
           </div>
           <div className="mt-5 flex flex-wrap gap-3 justify-center">
-            <button type="button" onClick={() => startRun()} className={`${btnPrimary} text-black`} style={{ ...fontH, background: ORANGE, borderColor: ORANGE }}>
+            <button type="button" onClick={() => startRun()} className={`${btnPrimary}${tt} text-black`} style={{ ...fontH, background: ORANGE, borderColor: ORANGE }}>
               RUN AGAIN
             </button>
-            <button type="button" onClick={() => startRun(s.seed)} className={btnGhost} style={fontH} title="Replay with the same seed (same map and offers)">
+            <button type="button" onClick={() => startRun(s.seed)} className={btnGhost + tt} style={fontH} title="Replay with the same seed (same map and offers)">
               SAME SEED
             </button>
-            <button type="button" onClick={onClose} className={btnGhost} style={fontH}>
+            <button type="button" onClick={onClose} className={btnGhost + tt} style={fontH}>
               EXIT
             </button>
           </div>
-          <div className="mt-3 text-[10px] tracking-[0.25em] text-neutral-500" style={fontUi}>
-            ENTER / R TO RUN AGAIN // ESC TO EXIT
-          </div>
+          {!touch && (
+            <div className="mt-3 text-[10px] tracking-[0.25em] text-neutral-500" style={fontUi}>
+              ENTER / R TO RUN AGAIN // ESC TO EXIT
+            </div>
+          )}
         </div>
       </motion.div>
     );
@@ -729,23 +872,28 @@ const CyberGame = ({ isVisible, onClose }: CyberGameProps) => {
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
           transition={{ duration: 0.2 }}
-          className="fixed inset-0 z-50 flex items-center justify-center p-0 sm:p-4"
-          style={{ background: 'rgba(0,0,0,0.94)' }}
+          className={`fixed inset-0 z-50 flex items-center justify-center ${touch ? 'p-0' : 'p-0 sm:p-4'}`}
+          style={touch ? { background: '#050506', touchAction: 'none', userSelect: 'none', WebkitUserSelect: 'none', WebkitTouchCallout: 'none', overscrollBehavior: 'none' } : { background: 'rgba(0,0,0,0.94)' }}
           role="dialog"
           aria-modal="true"
           aria-label="Cyber Defender mini-game"
         >
           <div
             className="relative flex flex-col w-full h-full"
-            style={{
-              maxWidth: 1280,
-              maxHeight: 860,
-              background: '#050506',
-              border: '1px solid rgba(240,126,65,0.35)',
-              boxShadow: '0 0 60px rgba(240,126,65,0.07)',
-            }}
+            style={
+              touch
+                ? { background: '#050506' }
+                : {
+                    maxWidth: 1280,
+                    maxHeight: 860,
+                    background: '#050506',
+                    border: '1px solid rgba(240,126,65,0.35)',
+                    boxShadow: '0 0 60px rgba(240,126,65,0.07)',
+                  }
+            }
           >
-            {/* header */}
+            {/* header (desktop); touch devices get corner buttons over the canvas instead */}
+            {!touch && (
             <div className="flex items-center justify-between px-3 sm:px-4 h-11 shrink-0" style={{ borderBottom: '1px solid rgba(240,126,65,0.18)' }}>
               <div className="flex items-baseline gap-3 min-w-0">
                 <span className="text-xs sm:text-sm tracking-[0.3em] whitespace-nowrap" style={{ ...fontH, color: ORANGE }}>
@@ -775,6 +923,7 @@ const CyberGame = ({ isVisible, onClose }: CyberGameProps) => {
                 </button>
               </div>
             </div>
+            )}
 
             {/* play field */}
             <div ref={wrapRef} className="relative flex-1 min-h-0 overflow-hidden select-none">
@@ -791,7 +940,8 @@ const CyberGame = ({ isVisible, onClose }: CyberGameProps) => {
                     {...fade}
                     transition={{ duration: 0.25 }}
                     className="absolute inset-0 overflow-y-auto flex"
-                    style={{ background: 'radial-gradient(ellipse at center, rgba(5,5,6,0.55) 0%, rgba(5,5,6,0.92) 70%)' }}
+                    style={ov({ background: 'radial-gradient(ellipse at center, rgba(5,5,6,0.55) 0%, rgba(5,5,6,0.92) 70%)' })}
+                    {...scrollAttr}
                   >
                     <div className="m-auto w-full max-w-2xl px-4 py-6 sm:py-8 text-center">
                       <div className="text-[10px] sm:text-xs tracking-[0.35em]" style={{ ...fontUi, color: CORE }}>
@@ -806,7 +956,9 @@ const CyberGame = ({ isVisible, onClose }: CyberGameProps) => {
 
                       <ol className="mt-6 text-left border border-neutral-800 divide-y divide-neutral-800" style={{ ...fontUi, background: 'rgba(7,7,8,0.85)' }}>
                         {[
-                          ['01', 'MOVE / SHOOT / PULSE', `Mouse, drag or WASD to move in the lower field. ${autoFire ? 'Auto-fire is on (F toggles).' : 'Hold click or Space to fire (F: auto).'} E / right click fires the EMP pulse once installed.`],
+                          touch
+                            ? ['01', 'MOVE / SHOOT / PULSE', 'Left thumb: touch anywhere on the left half for a floating stick. Fire is automatic. Right thumb: EMP (and DASH) buttons once installed.']
+                            : ['01', 'MOVE / SHOOT / PULSE', `Mouse, drag or WASD to move in the lower field. ${autoFire ? 'Auto-fire is on (F toggles).' : 'Hold click or Space to fire (F: auto).'} E / right click fires the EMP pulse once installed.`],
                           ['02', 'UPGRADE AFTER EVERY WAVE', 'Install 1 of 3 modules. Rare ones are strong; corrupted ones are stronger but bite back.'],
                           ['03', 'CHOOSE YOUR ROUTE', 'Then pick the next route: standard wave, elite breach, repair, cache or anomaly. Five waves, then the sector core.'],
                         ].map(([n, k, v]) => (
@@ -824,17 +976,17 @@ const CyberGame = ({ isVisible, onClose }: CyberGameProps) => {
                         ))}
                       </ol>
                       <div className="mt-2 text-[10px] tracking-[0.2em] text-neutral-500" style={fontUi}>
-                        SHIFT DASH (WHEN INSTALLED) // P PAUSE // M MUTE
+                        {touch ? (portrait ? 'ROTATE TO LANDSCAPE FOR THE BEST VIEW // PORTRAIT WORKS TOO' : 'PAUSE: TOP-RIGHT CORNER') : 'SHIFT DASH (WHEN INSTALLED) // P PAUSE // M MUTE'}
                       </div>
 
                       <div className="mt-6 flex flex-col items-center gap-3">
                         <button
                           type="button"
                           onClick={() => startRun()}
-                          className={`${btnPrimary} text-black hover:text-white`}
+                          className={touch ? `${btnPrimary}${tt} text-black` : `${btnPrimary} text-black hover:text-white`}
                           style={{ ...fontH, background: ORANGE, borderColor: ORANGE }}
-                          onMouseEnter={(e) => (e.currentTarget.style.background = 'transparent')}
-                          onMouseLeave={(e) => (e.currentTarget.style.background = ORANGE)}
+                          onMouseEnter={touch ? undefined : (e) => (e.currentTarget.style.background = 'transparent')}
+                          onMouseLeave={touch ? undefined : (e) => (e.currentTarget.style.background = ORANGE)}
                         >
                           INITIALIZE FIREWALL
                         </button>
@@ -854,7 +1006,7 @@ const CyberGame = ({ isVisible, onClose }: CyberGameProps) => {
                                   saveHard(v);
                                   setHard(v);
                                 }}
-                                className="px-2 py-1 border tracking-[0.2em] focus:outline-none focus-visible:ring-1 focus-visible:ring-white"
+                                className={`${touch ? 'min-h-[44px] min-w-[72px] px-3' : 'px-2 py-1'} border tracking-[0.2em] focus:outline-none focus-visible:ring-1 focus-visible:ring-white`}
                                 style={{ borderColor: on ? (d === 'HARD' ? CORE : ORANGE) : '#404046', color: on ? WHITE : '#7a7a82', background: on ? 'rgba(240,126,65,0.12)' : 'transparent' }}
                               >
                                 {d}
@@ -872,12 +1024,12 @@ const CyberGame = ({ isVisible, onClose }: CyberGameProps) => {
                             }}
                             placeholder="RANDOM"
                             maxLength={9}
-                            className="w-28 bg-transparent border border-neutral-700 px-2 py-1 text-neutral-200 tracking-[0.2em] focus:outline-none focus:border-[#f07e41]"
+                            className={`${touch ? 'w-32 h-11 text-base select-text' : 'w-28'} bg-transparent border border-neutral-700 px-2 py-1 text-neutral-200 tracking-[0.2em] focus:outline-none focus:border-[#f07e41]`}
                             aria-label="Run seed (optional, hex)"
                           />
                         </label>
                         <div className="text-[10px] tracking-[0.25em] text-neutral-500" style={fontUi}>
-                          ENTER TO START{best > 0 ? ` // BEST ${best.toLocaleString('en-US')}` : ''}
+                          {touch ? (best > 0 ? `BEST ${best.toLocaleString('en-US')}` : '') : `ENTER TO START${best > 0 ? ` // BEST ${best.toLocaleString('en-US')}` : ''}`}
                         </div>
                       </div>
                     </div>
@@ -889,7 +1041,7 @@ const CyberGame = ({ isVisible, onClose }: CyberGameProps) => {
                 {phase === 'anomaly' && renderAnomaly()}
 
                 {phase === 'paused' && (
-                  <motion.div key="paused" {...fade} transition={{ duration: 0.15 }} className="absolute inset-0 flex items-center justify-center overflow-y-auto" style={{ background: 'rgba(5,5,6,0.8)' }}>
+                  <motion.div key="paused" {...fade} transition={{ duration: 0.15 }} className="absolute inset-0 flex items-center justify-center overflow-y-auto" style={ov({ background: 'rgba(5,5,6,0.8)' })} {...scrollAttr}>
                     <div className="text-center px-4 py-4 w-full">
                       <div className="text-[10px] tracking-[0.35em] text-neutral-500" style={fontUi}>
                         // PROCESS SUSPENDED
@@ -909,10 +1061,15 @@ const CyberGame = ({ isVisible, onClose }: CyberGameProps) => {
                         </div>
                       )}
                       <div className="mt-6 flex gap-3 justify-center">
-                        <button type="button" onClick={() => gameRef.current?.resume()} className={`${btnPrimary} text-black`} style={{ ...fontH, background: ORANGE, borderColor: ORANGE }}>
+                        <button type="button" onClick={() => gameRef.current?.resume()} className={`${btnPrimary}${tt} text-black`} style={{ ...fontH, background: ORANGE, borderColor: ORANGE }}>
                           RESUME
                         </button>
-                        <button type="button" onClick={onClose} className={btnGhost} style={fontH}>
+                        {touch && (
+                          <button type="button" onClick={toggleMute} className={btnGhost + tt} style={fontH} aria-pressed={muted}>
+                            {muted ? 'UNMUTE' : 'MUTE'}
+                          </button>
+                        )}
+                        <button type="button" onClick={onClose} className={btnGhost + tt} style={fontH}>
                           EXIT
                         </button>
                       </div>
@@ -922,6 +1079,34 @@ const CyberGame = ({ isVisible, onClose }: CyberGameProps) => {
 
                 {phase === 'summary' && renderSummary()}
               </AnimatePresence>
+
+              {touch && phase !== 'paused' && (
+                <div
+                  className="absolute flex items-center gap-1"
+                  style={{ ...fontUi, top: 'calc(env(safe-area-inset-top) + 6px)', right: 'calc(env(safe-area-inset-right) + 6px)', zIndex: 5 }}
+                >
+                  {phase === 'playing' ? (
+                    <button
+                      type="button"
+                      onClick={() => gameRef.current?.pause()}
+                      className={touchBtn}
+                      style={{ border: '1px solid rgba(240,126,65,0.45)', background: 'rgba(5,5,6,0.55)' }}
+                      aria-label="Pause"
+                    >
+                      <FiPause size={18} />
+                    </button>
+                  ) : (
+                    <>
+                      <button type="button" onClick={toggleMute} className={touchBtn} aria-label={muted ? 'Unmute sound' : 'Mute sound'} aria-pressed={muted}>
+                        {muted ? <FiVolumeX size={18} /> : <FiVolume2 size={18} />}
+                      </button>
+                      <button type="button" onClick={onClose} className={touchBtn} aria-label="Close game">
+                        <FiX size={20} />
+                      </button>
+                    </>
+                  )}
+                </div>
+              )}
             </div>
           </div>
         </motion.div>
