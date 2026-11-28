@@ -1,5 +1,5 @@
 import { lazy, Suspense } from 'react'
-import { Routes, Route } from 'react-router-dom'
+import { Routes, Route, useLocation } from 'react-router-dom'
 import { AnimatePresence } from 'framer-motion'
 import Navbar from '@components/Navbar'
 import { initGA, usePageTracking } from '@/utils/analytics'
@@ -12,11 +12,14 @@ const Home = lazy(() => import('./pages/Home'))
 const About = lazy(() => import('./pages/About'))
 const Projects = lazy(() => import('./pages/Projects'))
 const Contact = lazy(() => import('./pages/Contact'))
+const NskWaitlist = lazy(() => import('./pages/NskWaitlist'))
 // Game is code-split: only downloaded when opened, and a broken/in-progress game can't take the site down
 const CyberGame = lazy(() => import('@components/CyberGame'))
 
 const App = () => {
   const [showGame, setShowGame] = useState(false)
+  // standalone landing pages render without the site navbar
+  const standalone = useLocation().pathname.startsWith('/nsk')
 
   useEffect(() => {
     // Konami code implementation
@@ -63,7 +66,7 @@ const App = () => {
       
       {/* Main Content */}
       <div className="relative z-10">
-        <Navbar />
+        {!standalone && <Navbar />}
         <Suspense fallback={<LoadingScreen />}>
           <main>
             <AnimatePresence mode="wait">
@@ -72,6 +75,7 @@ const App = () => {
                 <Route path="/about" element={<About />} />
                 <Route path="/projects" element={<Projects />} />
                 <Route path="/contact" element={<Contact />} />
+                <Route path="/nsk" element={<NskWaitlist />} />
               </Routes>
             </AnimatePresence>
           </main>

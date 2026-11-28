@@ -1251,3 +1251,15 @@ html.boot-seq .boot-stats { animation: boot-slam 0.4s cubic-bezier(.16,1,.3,1) 2
   html.boot-seq nav, html.boot-seq .boot-sub, html.boot-seq .boot-wipe, html.boot-seq .boot-wipe::after,
   html.boot-seq .boot-stamp > *, html.boot-seq .boot-stats { animation: none !important; }
 }
+/* ===== NSK waitlist ===== */
+.nsk-bg {
+  background-image:
+    linear-gradient(rgba(240,126,65,0.045) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(240,126,65,0.045) 1px, transparent 1px);
+  background-size: 48px 48px;
+}
+.nsk-placeholder {
+  background:
+    repeating-linear-gradient(0deg, rgba(255,255,255,0.025) 0 1px, transparent 1px 4px),
+    radial-gradient(ellipse at center, rgba(240,126,65,0.08), transparent 65%);
+}
