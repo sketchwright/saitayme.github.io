@@ -61,12 +61,43 @@ const run = async (engine, deviceName) => {
       fire('pointerup', x0 + 60);
       return g.px - px0;
     });
-    if (!(moved > 20)) fail(`stick drag did not move the ship (dx ${moved})`);
+    if (!(moved > 20)) fail(`drag did not move the ship (dx ${moved})`);
+
+    // 1:1 relative drag anywhere (right half too), plus gestures: second finger = EMP, double-tap = dash
+    const g2 = await page.evaluate(async () => {
+      const g = window.__cyberGame;
+      g.owned.set('pulse', 1); g.owned.set('dash', 1); g.recomputeStats();
+      g.empCharge = g.empCost; g.dashCdT = 0;
+      const c = document.querySelector('[role=dialog] canvas');
+      const r = c.getBoundingClientRect();
+      const wait = (ms) => new Promise((res) => setTimeout(res, ms));
+      const pe = (t, id, x, y) => c.dispatchEvent(new PointerEvent(t, { pointerId: id, pointerType: 'touch', isPrimary: id === 11, clientX: x, clientY: y, bubbles: true, cancelable: true }));
+      const x0 = r.left + r.width * 0.7, y0 = r.top + r.height * 0.6;
+      const p0 = g.px;
+      pe('pointerdown', 11, x0, y0);
+      for (let k = 1; k <= 10; k++) { pe('pointermove', 11, x0 - k * 3, y0); await wait(30); }
+      await wait(200);
+      const ratio = ((p0 - g.px) * g.scale) / 30; // screen px moved by the ship per screen px of finger
+      const emp0 = g.pulseSerial;
+      pe('pointerdown', 12, r.left + r.width * 0.3, r.top + r.height * 0.4); // second finger
+      pe('pointerup', 12, r.left + r.width * 0.3, r.top + r.height * 0.4);
+      pe('pointerup', 11, x0 - 30, y0);
+      const emp = g.pulseSerial > emp0;
+      await wait(400);
+      const tx = r.left + r.width * 0.5, ty = r.top + r.height * 0.7;
+      pe('pointerdown', 11, tx, ty); await wait(60); pe('pointerup', 11, tx, ty); await wait(120);
+      pe('pointerdown', 11, tx, ty); await wait(60); pe('pointerup', 11, tx, ty);
+      await wait(50);
+      return { ratio, emp, dash: g.dashCdT > 0 };
+    });
+    if (Math.abs(g2.ratio - 1) > 0.08) fail(`drag is not 1:1 (ratio ${g2.ratio.toFixed(2)})`);
+    if (!g2.emp) fail('two-finger tap did not fire the EMP');
+    if (!g2.dash) fail('double-tap did not dash');
 
     const scroll1 = await page.evaluate(() => ({ y: scrollY, s: visualViewport.scale }));
     if (scroll1.y !== scroll0.y || scroll1.s !== scroll0.s) fail('page scrolled or zoomed while playing');
     if (errors.length) fail('page errors: ' + errors.join(' | '));
-    return `ok (ship dx ${Math.round(moved)})`;
+    return 'ok (drag 1:1, EMP, dash, no scroll/zoom, no errors)';
   } finally {
     await browser.close();
   }

@@ -366,6 +366,18 @@ export class Game implements BossHost {
   private touchPX = 0;
   private touchPY = 0;
   touchUsed = false;
+  /** touch drag: finger delta (field units) not yet applied to the ship, plus tap tracking for gestures */
+  private dragDX = 0;
+  private dragDY = 0;
+  private dragLX = 0;
+  private dragLY = 0;
+  private tapT0 = 0;
+  private tapX0 = 0;
+  private tapY0 = 0;
+  private tapMoved = 0;
+  private lastTapT = -1;
+  private lastTapX = 0;
+  private lastTapY = 0;
   btnPulse = { x: 0, y: 0, r: 30 };
   btnDash = { x: 0, y: 0, r: 26 };
   /** Touch layout: floating stick, automatic fire, large ability buttons, small assists. */
@@ -465,16 +477,21 @@ export class Game implements BossHost {
     }
     if (mouse && button !== 0) return false;
     if (!mouse && this.touchMode) {
-      // floating stick: any free touch in the left ~half of the screen
-      const st = this.stick;
-      if (st.active || sx > this.W * 0.55) return false;
-      const R = st.R;
-      st.active = true;
-      st.id = id;
-      st.ox = clamp(sx, this.safe.l + R * 0.7, this.W * 0.55);
-      st.oy = clamp(sy, this.safe.t + R * 0.7, this.H - this.safe.b - R * 0.7);
-      st.x = sx;
-      st.y = sy;
+      // relative 1:1 drag anywhere: the ship moves by exactly the finger's delta
+      if (this.touchId >= 0) {
+        // a second finger while dragging = EMP (two-finger tap)
+        this.triggerPulse();
+        return false;
+      }
+      this.touchId = id;
+      this.dragDX = 0;
+      this.dragDY = 0;
+      this.dragLX = sx;
+      this.dragLY = sy;
+      this.tapT0 = this.time;
+      this.tapX0 = sx;
+      this.tapY0 = sy;
+      this.tapMoved = 0;
       return true;
     }
     this.fireHeld = true;
@@ -496,18 +513,12 @@ export class Game implements BossHost {
 
   pointerMove(sx: number, sy: number, id: number, mouse: boolean): void {
     if (!mouse && this.touchMode) {
-      const st = this.stick;
-      if (!st.active || id !== st.id) return;
-      st.x = sx;
-      st.y = sy;
-      // the base trails the thumb once it is pushed past the rim
-      const dx = sx - st.ox;
-      const dy = sy - st.oy;
-      const d = Math.hypot(dx, dy);
-      if (d > st.R) {
-        st.ox = sx - (dx / d) * st.R;
-        st.oy = sy - (dy / d) * st.R;
-      }
+      if (id !== this.touchId) return;
+      this.dragDX += (sx - this.dragLX) / this.scale;
+      this.dragDY += (sy - this.dragLY) / this.scale;
+      this.tapMoved += Math.abs(sx - this.dragLX) + Math.abs(sy - this.dragLY);
+      this.dragLX = sx;
+      this.dragLY = sy;
       return;
     }
     this.pointerMouse = mouse;
@@ -524,9 +535,20 @@ export class Game implements BossHost {
   }
 
   pointerUp(id: number, mouse: boolean): void {
-    if (!mouse && id === this.stick.id) {
-      this.stick.active = false;
-      this.stick.id = -1;
+    if (!mouse && this.touchMode) {
+      if (id !== this.touchId) return;
+      this.touchId = -1;
+      // a short, still touch is a tap; two taps close together = dash
+      if (this.time - this.tapT0 < 0.22 && this.tapMoved < 14) {
+        if (this.lastTapT >= 0 && this.time - this.lastTapT < 0.32 && Math.abs(this.tapX0 - this.lastTapX) + Math.abs(this.tapY0 - this.lastTapY) < 80) {
+          this.triggerDash();
+          this.lastTapT = -1;
+        } else {
+          this.lastTapT = this.time;
+          this.lastTapX = this.tapX0;
+          this.lastTapY = this.tapY0;
+        }
+      }
       return;
     }
     if (mouse) this.fireHeld = false;
@@ -3086,7 +3108,7 @@ export class Game implements BossHost {
         tvx = (dx / m) * a * speed;
         tvy = (dy / m) * a * speed * 0.8;
       }
-    } else if (this.touchId >= 0) {
+    } else if (this.touchId >= 0 && !this.touchMode) {
       const [sx, sy] = [this.pointerX, this.pointerY];
       const tx = this.touchPX + ((sx - this.touchSX) / this.scale) * 1.2;
       const ty = this.touchPY + ((sy - this.touchSY) / this.scale) * 1.2;
@@ -3104,6 +3126,13 @@ export class Game implements BossHost {
     const k = damp(18, dt);
     this.pvx += (tvx - this.pvx) * k;
     this.pvy += (tvy - this.pvy) * k;
+    if (this.touchMode && dt > 0) {
+      // touch drag: exact finger delta this frame (velocity only feeds banking and dash direction)
+      this.pvx = this.dragDX / dt;
+      this.pvy = this.dragDY / dt;
+      this.dragDX = 0;
+      this.dragDY = 0;
+    }
     if (this.dashT > 0) {
       this.dashT -= dt;
       this.pvx = this.dashDx * 1400;

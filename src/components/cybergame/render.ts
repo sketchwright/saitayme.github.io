@@ -494,65 +494,8 @@ export class Renderer {
       for (let i = 0; i < 4; i++) c.fillRect(0, Math.random() * g.H, g.W, 2 + Math.random() * 12);
     }
     if (playing || g.phase === 'paused') this.drawHud(g);
-    if (playing && g.touchMode) this.drawStick(g);
   }
 
-  /** Floating virtual stick: thin mono lines, semi-transparent, no glow. */
-  private drawStick(g: Game): void {
-    const c = this.ctx;
-    const s = g.stick;
-    const R = s.R;
-    c.lineWidth = 1;
-    if (!s.active) {
-      // resting hint where the left thumb usually lands
-      const x = g.safe.l + 28 + R;
-      const y = g.H - g.safe.b - 28 - R - (g.H > g.W ? 0 : 40);
-      c.globalAlpha = 0.16;
-      c.strokeStyle = ORANGE;
-      c.setLineDash([3, 5]);
-      c.beginPath();
-      c.arc(x, y, R, 0, TAU);
-      c.stroke();
-      c.setLineDash([]);
-      c.globalAlpha = 0.3;
-      this.label('MOVE', x, y + 3, 'center', ORANGE, 8);
-      c.globalAlpha = 1;
-      return;
-    }
-    const dx = s.x - s.ox;
-    const dy = s.y - s.oy;
-    const d = Math.hypot(dx, dy);
-    const k = d > R ? R / d : 1;
-    const kx = s.ox + dx * k;
-    const ky = s.oy + dy * k;
-    c.globalAlpha = 0.45;
-    c.strokeStyle = ORANGE;
-    c.beginPath();
-    c.arc(s.ox, s.oy, R, 0, TAU);
-    c.stroke();
-    // dead zone + cardinal ticks
-    c.globalAlpha = 0.25;
-    c.beginPath();
-    c.arc(s.ox, s.oy, R * 0.12, 0, TAU);
-    for (let i = 0; i < 4; i++) {
-      const a = (i * Math.PI) / 2;
-      c.moveTo(s.ox + Math.cos(a) * (R - 6), s.oy + Math.sin(a) * (R - 6));
-      c.lineTo(s.ox + Math.cos(a) * (R + 4), s.oy + Math.sin(a) * (R + 4));
-    }
-    c.stroke();
-    c.globalAlpha = 0.6;
-    c.strokeStyle = WHITE;
-    c.beginPath();
-    c.moveTo(s.ox, s.oy);
-    c.lineTo(kx, ky);
-    c.stroke();
-    c.beginPath();
-    c.arc(kx, ky, R * 0.38, 0, TAU);
-    c.stroke();
-    c.globalAlpha = 1;
-  }
-
-  // ================================================================ fx
   private drawCorePulses(g: Game, dt: number): void {
     const c = this.ctx;
     this.pulseT += dt;

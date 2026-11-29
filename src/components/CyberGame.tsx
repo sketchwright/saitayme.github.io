@@ -957,7 +957,7 @@ const CyberGame = ({ isVisible, onClose }: CyberGameProps) => {
                       <ol className="mt-6 text-left border border-neutral-800 divide-y divide-neutral-800" style={{ ...fontUi, background: 'rgba(7,7,8,0.85)' }}>
                         {[
                           touch
-                            ? ['01', 'MOVE / SHOOT / PULSE', 'Left thumb: touch anywhere on the left half for a floating stick. Fire is automatic. Right thumb: EMP (and DASH) buttons once installed.']
+                            ? ['01', 'MOVE / SHOOT / PULSE', 'Drag anywhere: the ship follows your finger 1:1, offset so your thumb never covers it. Fire is automatic. EMP: corner button or tap a second finger. DASH: double-tap or its button.']
                             : ['01', 'MOVE / SHOOT / PULSE', `Mouse, drag or WASD to move in the lower field. ${autoFire ? 'Auto-fire is on (F toggles).' : 'Hold click or Space to fire (F: auto).'} E / right click fires the EMP pulse once installed.`],
                           ['02', 'UPGRADE AFTER EVERY WAVE', 'Install 1 of 3 modules. Rare ones are strong; corrupted ones are stronger but bite back.'],
                           ['03', 'CHOOSE YOUR ROUTE', 'Then pick the next route: standard wave, elite breach, repair, cache or anomaly. Five waves, then the sector core.'],
